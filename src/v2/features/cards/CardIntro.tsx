@@ -40,11 +40,13 @@ export function introSteps(grantedBy: string | null): Step[] {
         <>Type the card number, expiry and CVV into the card boxes. They go straight to Bambora and are never saved in the app.</>,
         <>Press <Pill>Charge</Pill>, check the amount, and confirm. You’ll see <b>Approved</b> or the reason it was declined.</>,
         <>On an approved charge the customer is emailed a receipt automatically.</>,
+        <>Not paying by card? Pick <Pill>E-transfer</Pill> or <Pill>IOS</Pill> (invoice on service date) instead. Nothing is charged, and the customer is emailed what to do.</>,
       ] },
     { icon: History, title: 'After the call',
       lines: [
         <><Pill>History</Pill> shows every sale, by everyone. Open one to send the receipt again.</>,
         <>If a card is <b>declined</b>, nothing was charged. Enter the card again or try another one.</>,
+        <>When an e-transfer arrives, open the sale in History and press <Pill>Mark e-transfer received</Pill>. That sends the receipt.</>,
         <>If the app says a customer <b>looks already charged</b>, stop and check History before charging again. Refunds are done by the office.</>,
       ] },
   ];

@@ -37,6 +37,26 @@ export const asksTiming = (service: string) => ASKS_TIMING.includes(service);
 export const propertyLabel = (k: string | null | undefined) => PROPERTY_TYPES.find(p => p.key === k)?.label || '';
 export const timingLabel = (k: string | null | undefined) => (k === 'both' ? 'Spring and fall' : TIMINGS.find(t => t.key === k)?.label || '');
 
+// ───────────── how they pay ─────────────
+// A card is charged on the spot. An e-transfer is sent by the customer afterwards (the same protocol the worker app
+// gives its crews: src/components/EtransferProtocolModal.tsx) and is marked received when it lands. IOS is the
+// worker app's "invoice on service": nothing is collected now, the customer is invoiced on the service date.
+export const PAYMENT_METHODS = [
+  { key: 'card', label: 'Credit card', short: 'Card' },
+  { key: 'etransfer', label: 'E-transfer', short: 'E-transfer' },
+  { key: 'ios', label: 'IOS (invoice on service date)', short: 'IOS' },
+] as const;
+export type PaymentMethod = typeof PAYMENT_METHODS[number]['key'];
+export const isPaymentMethod = (m: unknown): m is PaymentMethod => PAYMENT_METHODS.some(p => p.key === m);
+export const ETRANSFER_TO = 'accounting@property-stars.com';
+/** What the customer writes in the e-transfer message so it can be matched: "12 Oak St, Sam R." */
+export function etransferMemo(address: string, soldBy: string | null | undefined): string {
+  const [first, ...rest] = String(soldBy || '').trim().split(/\s+/).filter(Boolean);
+  const last = rest.length ? rest[rest.length - 1] : '';
+  const who = first ? `${first}${last ? ` ${last.charAt(0).toUpperCase()}.` : ''}` : '';
+  return [String(address || '').trim(), who].filter(Boolean).join(', ');
+}
+
 // ───────────── tax ─────────────
 // The price a manager types already has the tax in it. The receipt shows how much of it is tax, by province.
 export const PROVINCES = [
@@ -142,7 +162,20 @@ export const DEFAULT_TEMPLATE: ReceiptTemplate = {
 export interface ReceiptData {
   sale: Pick<Sale, 'first_name' | 'last_name' | 'address' | 'city' | 'province' | 'postal_code' | 'items' | 'total' | 'subtotal' | 'tax_amount' | 'tax_name' | 'tax_rate'>;
   card_type: string | null; last4: string | null; transaction_id: string | null; charged_at: string;
+  /** how they pay (a card when left out), whether the money is in yet, and who sold it (for the e-transfer message) */
+  method?: PaymentMethod; paid?: boolean; sold_by?: string | null;
 }
+/** Which email a sale gets: a receipt once it is paid; before that, how to pay by e-transfer or an IOS confirmation. */
+export type MailKind = 'receipt' | 'etransfer' | 'ios';
+export function mailKind(d: Pick<ReceiptData, 'method' | 'paid'>): MailKind {
+  const m = d.method || 'card';
+  return m === 'card' || d.paid ? 'receipt' : m === 'etransfer' ? 'etransfer' : 'ios';
+}
+const BOOKING_GREETING = 'Hi {first_name},\n\nThank you for booking with Property Stars. Here are the details of your booking.';
+const KIND_SUBJECT: Record<Exclude<MailKind, 'receipt'>, string> = {
+  etransfer: 'Your Property Stars booking: how to pay by e-transfer',
+  ios: 'Your Property Stars booking confirmation',
+};
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const fill = (text: string, d: ReceiptData) => String(text || '')
   .replace(/\{first_name\}/g, d.sale.first_name).replace(/\{last_name\}/g, d.sale.last_name).replace(/\{name\}/g, `${d.sale.first_name} ${d.sale.last_name}`.trim());
@@ -161,19 +194,32 @@ export function renderReceipt(tpl: ReceiptTemplate, d: ReceiptData): { subject: 
     .map(p => `<p style="${H}font-size:15px;line-height:1.55;color:#111827;margin:0 0 14px;">${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
   const row = (l: string, r: string, bold = false, top = false) => `<tr><td style="${H}padding:7px 0;font-size:14px;color:#111827;${bold ? 'font-weight:700;' : ''}${top ? 'border-top:2px solid #e5e7eb;' : 'border-top:1px solid #f1f5f9;'}">${l}</td><td style="${H}padding:7px 0 7px 12px;font-size:14px;color:#111827;text-align:right;white-space:nowrap;${bold ? 'font-weight:700;' : ''}${top ? 'border-top:2px solid #e5e7eb;' : 'border-top:1px solid #f1f5f9;'}">${r}</td></tr>`;
   const taxLabel = `${s.tax_name} (${pct(s.tax_rate)})`;
-  const facts = [
-    ['Paid with', cardLine(d)], ['Date', receiptDate(d.charged_at)],
-    ...(d.transaction_id ? [['Reference', d.transaction_id]] : []), ['Service address', addressLine(s)],
+  const kind = mailKind(d);
+  const byTransfer = (d.method || 'card') === 'etransfer';
+  const totalLabel = kind === 'etransfer' ? 'Total to send by e-transfer' : kind === 'ios' ? 'Total due on your service date' : byTransfer ? 'Total paid' : 'Total charged';
+  const memo = etransferMemo(s.address, d.sold_by);
+  const facts = kind === 'receipt' ? [
+    ['Paid with', byTransfer ? 'Interac e-Transfer' : cardLine(d)], ['Date', receiptDate(d.charged_at)],
+    ...(d.transaction_id && !byTransfer ? [['Reference', d.transaction_id]] : []), ['Service address', addressLine(s)],
+  ] : [
+    ['Booked', receiptDate(d.charged_at)],
+    ['Payment', kind === 'etransfer' ? 'Interac e-Transfer' : 'Invoiced on your service date'], ['Service address', addressLine(s)],
   ];
+  const how = kind === 'etransfer' ? [
+    `Send an Interac e-Transfer of ${money(s.total)} to ${ETRANSFER_TO}.`,
+    `In the message, write: ${memo}`,
+    'No password is needed.',
+  ] : kind === 'ios' ? ['Nothing is due today. You will be invoiced on your service date.'] : [];
   const html = `<div style="${H}max-width:560px;margin:0 auto;padding:24px 20px;color:#111827;">
-  <div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#0f766e;margin-bottom:14px;">Property Stars · Receipt</div>
-  ${para(t.greeting)}
+  <div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#0f766e;margin-bottom:14px;">Property Stars · ${kind === 'receipt' ? 'Receipt' : 'Booking confirmation'}</div>
+  ${para(kind === 'receipt' ? t.greeting : BOOKING_GREETING)}
   <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;margin:6px 0 16px;">
     ${s.items.map(i => row(esc(itemLine(i)), esc(money(i.price)))).join('')}
     ${row('Subtotal', esc(money(s.subtotal)), false, true)}
     ${row(esc(taxLabel), esc(money(s.tax_amount)))}
-    ${row('Total charged', esc(money(s.total)), true, true)}
+    ${row(esc(totalLabel), esc(money(s.total)), true, true)}
   </table>
+  ${how.length ? `<div style="${H}margin:0 0 16px;padding:12px 14px;background:#ecfeff;border:1px solid #a5f3fc;border-radius:8px;font-size:14px;line-height:1.6;color:#111827;"><b>${kind === 'etransfer' ? 'How to pay' : 'Payment'}</b><br>${how.map(esc).join('<br>')}</div>` : ''}
   <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;margin:0 0 18px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;">
     ${facts.map(([l, r]) => `<tr><td style="${H}padding:6px 12px;font-size:13px;color:#6b7280;white-space:nowrap;vertical-align:top;">${esc(l)}</td><td style="${H}padding:6px 12px;font-size:13px;color:#111827;">${esc(r)}</td></tr>`).join('')}
   </table>
@@ -181,21 +227,23 @@ export function renderReceipt(tpl: ReceiptTemplate, d: ReceiptData): { subject: 
   ${t.footer.trim() ? `<p style="${H}font-size:12px;color:#9ca3af;line-height:1.5;margin:18px 0 0;">${esc(fill(t.footer, d)).replace(/\n/g, '<br>')}</p>` : ''}
 </div>`;
   const text = [
-    fill(t.greeting, d).trim(), '',
+    fill(kind === 'receipt' ? t.greeting : BOOKING_GREETING, d).trim(), '',
     ...s.items.map(i => `${itemLine(i)}: ${money(i.price)}`),
-    `Subtotal: ${money(s.subtotal)}`, `${taxLabel}: ${money(s.tax_amount)}`, `Total charged: ${money(s.total)}`, '',
+    `Subtotal: ${money(s.subtotal)}`, `${taxLabel}: ${money(s.tax_amount)}`, `${totalLabel}: ${money(s.total)}`, '',
+    ...(how.length ? [...how, ''] : []),
     ...facts.map(([l, r]) => `${l}: ${r}`), '',
     fill(t.closing, d).trim(), ...(t.footer.trim() ? ['', fill(t.footer, d).trim()] : []),
   ].join('\n');
-  return { subject: fill(t.subject, d).replace(/\s+/g, ' ').trim() || DEFAULT_TEMPLATE.subject, html, text };
+  const subject = kind === 'receipt' ? fill(t.subject, d).replace(/\s+/g, ' ').trim() || DEFAULT_TEMPLATE.subject : KIND_SUBJECT[kind];
+  return { subject, html, text };
 }
 
-/** A made-up sale for the receipt preview and the test email. */
-export function sampleReceipt(now = new Date().toISOString()): ReceiptData {
+/** A made-up sale for the receipt preview and the test email (add method / paid to see the other emails). */
+export function sampleReceipt(now = new Date().toISOString(), over: Partial<ReceiptData> = {}): ReceiptData {
   const total = 395.5, { subtotal, tax } = taxInside(total, 0.13);
   return { card_type: 'VI', last4: '4242', transaction_id: '10000123', charged_at: now,
     sale: { first_name: 'Jordan', last_name: 'Sample', address: '123 Maple Street', city: 'Ottawa', province: 'ON', postal_code: 'K1A 0B1',
       items: [{ service: 'aeration', label: 'Aeration', property_type: 'FP', timing: null, price: 169.5 },
               { service: 'grub', label: 'Grub Control', property_type: 'FO', timing: 'both', price: 226 }],
-      total, subtotal, tax_amount: tax, tax_name: 'HST', tax_rate: 0.13 } };
+      total, subtotal, tax_amount: tax, tax_name: 'HST', tax_rate: 0.13 }, sold_by: 'Sam Roy', ...over };
 }
