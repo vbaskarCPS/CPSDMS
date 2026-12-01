@@ -1,23 +1,26 @@
 // src/v2/features/cards/CardProcessing.tsx — Card Processing: take a card over the phone for a spring or fall booking.
-//   Process a card   the customer, where the work is, what they bought (each service asked the way the worker app's
+//   Process a card   how they pay (a card charged now, an e-transfer they send, or IOS: invoice on service date),
+//                    the customer, where the work is, what they bought (each service asked the way the worker app's
 //                    upsell recipes ask: full property / front / back, and when for the grub-type plans), a locked
 //                    gate, sprinklers, a note, a price on each service (tax included; their sum is charged), and the
 //                    card, typed into Bambora's own fields: the number never touches this app.
-//   History          every attempt, by anyone: who sold what to whom, what was charged, and what Bambora answered
+//   History          every sale, by anyone and however it is paid: the list of customers booked by phone before
+//                    the season. Who sold what to whom, what is paid or owed, and what Bambora answered
 //   Receipt email    the one receipt every customer gets (a super admin edits it)
 // For managers with the Card Processing permission. Nothing here writes to Master Bookings yet.
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, CircleHelp, CreditCard, Download, Mail, Plus, Save, Send, Trash2 } from 'lucide-react';
+import { CheckCircle2, CircleHelp, CreditCard, Download, FileText, Landmark, Mail, Plus, Save, Send, Trash2 } from 'lucide-react';
 import { useLoad } from '../../lib/data';
 import { CardIntroModal } from './CardIntro';
 import { useAuth } from '../../lib/auth';
 import { Btn, Card, ErrorBox, Field, Loading, Modal, Tabs, Tag } from '../../ui';
 import {
-  blankItem, cardOf, cardSales, chargeCard, customerName, isoDay, itemsToInput, newChargeKey, receiptTemplate, resendReceipt, salesCsv, saveReceiptTemplate,
-  searchSales, sendTestReceipt, serviceOptions, STATUS_LABEL, STATUS_TONE, type CardSale, type ChargeAnswer, type ItemDraft, type SaleStatus,
+  blankItem, cardOf, cardSales, chargeCard, customerName, isoDay, itemsToInput, markReceived, newChargeKey, paidWith, receiptTemplate, recordSale, resendReceipt, salesCsv,
+  saleGroup, saveReceiptTemplate, searchSales, sendTestReceipt, serviceOptions, STATUS_LABEL, STATUS_TONE, type CardSale, type ChargeAnswer, type ItemDraft, type SaleGroup, type SaleStatus,
 } from '../../lib/cardSales';
 import {
-  addressLine, asksTiming, cardName, checkSale, EMAIL_RE, itemLine, money, pct, PROPERTY_TYPES, propertyFlags, PROVINCES, renderReceipt, sampleReceipt, TIMINGS, type ReceiptTemplate, type Sale,
+  addressLine, asksTiming, cardName, checkSale, EMAIL_RE, ETRANSFER_TO, etransferMemo, itemLine, money, PAYMENT_METHODS, pct, PROPERTY_TYPES, propertyFlags, PROVINCES, renderReceipt, sampleReceipt, TIMINGS,
+  type PaymentMethod, type ReceiptTemplate, type Sale,
 } from '../../../../supabase/functions/card-sale/sale';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -100,6 +103,23 @@ function Pick<T extends string>({ label, options, value, onChange }: { label: st
   );
 }
 
+/** What the customer is told for an e-transfer: the worker app's protocol (EtransferProtocolModal). */
+const EtransferProtocol: React.FC<{ address: string; soldBy: string | null; amount?: number }> = ({ address, soldBy, amount }) => (
+  <div className="v2-cards-how">
+    <div><span className="v2-label">Send {amount ? money(amount) : 'the e-transfer'} to</span><b className="v2-cards-mono">{ETRANSFER_TO}</b></div>
+    <div><span className="v2-label">They write in the message</span><b>{etransferMemo(address, soldBy) || 'Street address, your first name and last initial'}</b></div>
+    <div className="v2-mut v2-small">No password is needed. If their bank asks for one, it is <b className="v2-cards-mono">spring</b>.</div>
+  </div>
+);
+const WORDS: Record<PaymentMethod, { side: string; total: string; button: (amount: string) => string; busy: string; note: string; ask: (amount: string) => string; sum: string }> = {
+  card: { side: 'Charge', total: 'Total to charge', button: a => `Charge ${a}`.trim(), busy: 'Charging…', note: 'You’ll confirm the amount before the card is charged.',
+    ask: a => `Charge ${a}?`, sum: 'This is what the card is charged.' },
+  etransfer: { side: 'E-transfer', total: 'Total to send', button: a => `Save · e-transfer ${a}`.trim(), busy: 'Saving…', note: 'Nothing is charged. The sale waits until the e-transfer is marked received in History.',
+    ask: a => `Save this sale: ${a} by e-transfer?`, sum: 'This is what the customer sends by e-transfer.' },
+  ios: { side: 'IOS', total: 'Total due on service date', button: a => `Save · IOS ${a}`.trim(), busy: 'Saving…', note: 'Nothing is charged. The customer is invoiced on the service date.',
+    ask: a => `Save this sale: ${a} as IOS?`, sum: 'This is what the customer is invoiced on the service date.' },
+};
+
 export const CardProcess: React.FC = () => {
   const { profile } = useAuth();
   const nextId = useRef(2);
@@ -107,6 +127,8 @@ export const CardProcess: React.FC = () => {
   const [gate, setGate] = useState(false);
   const [sprinklers, setSprinklers] = useState(false);
   const [items, setItems] = useState<ItemDraft[]>([blankItem(1)]);
+  const [method, setMethod] = useState<PaymentMethod>('card');
+  const [fromEmail, setFromEmail] = useState('');      // the address the e-transfer comes from, when it isn't the customer's
   const [cardKey, setCardKey] = useState(0);          // a new one clears the card fields
   const fields = useRef<CardFieldsHandle>(null);
   const [tried, setTried] = useState(false);
@@ -114,8 +136,8 @@ export const CardProcess: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [warn, setWarn] = useState<string | null>(null);
-  const [done, setDone] = useState<{ answer: ChargeAnswer; sale: Sale } | null>(null);
-  const [dup, setDup] = useState<{ info: NonNullable<ChargeAnswer['duplicate']>; key: string; token: string; sale: Sale } | null>(null);
+  const [done, setDone] = useState<{ answer: ChargeAnswer; sale: Sale; method: PaymentMethod } | null>(null);
+  const [dup, setDup] = useState<{ info: NonNullable<ChargeAnswer['duplicate']>; key: string; token: string; sale: Sale; method: PaymentMethod } | null>(null);
   const [tour, setTour] = useState(false);
 
   const set = (k: keyof typeof BLANK) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setF(p => ({ ...p, [k]: e.target.value }));
@@ -123,55 +145,64 @@ export const CardProcess: React.FC = () => {
   const input = { ...f, items: itemsToInput(items), locked_gate: gate, sprinklers };
   const checked = checkSale(input);
   const prov = PROVINCES.find(p => p.code === f.province);
+  const words = WORDS[method];
+  const soldBy = profile?.full_name || null;
   const runningTotal = items.reduce((sum, r) => sum + (Number(r.price.replace(/[$,\s]/g, '')) || 0), 0);
 
-  const reset = () => { setF({ ...BLANK }); setGate(false); setSprinklers(false); setItems([blankItem(nextId.current++)]); setCardKey(k => k + 1); setTried(false); setErr(null); setWarn(null); setDone(null); };
+  const reset = () => { setF({ ...BLANK }); setGate(false); setSprinklers(false); setItems([blankItem(nextId.current++)]); setMethod('card'); setFromEmail(''); setCardKey(k => k + 1); setTried(false); setErr(null); setWarn(null); setDone(null); };
 
-  const finish = (answer: ChargeAnswer, sale: Sale, key: string, token: string) => {
-    if (answer.duplicate) { setDup({ info: answer.duplicate, key, token, sale }); return; }
-    if (answer.approved) { setDone({ answer, sale }); return; }
+  const finish = (answer: ChargeAnswer, sale: Sale, key: string, token: string, how: PaymentMethod) => {
+    if (answer.duplicate) { setDup({ info: answer.duplicate, key, token, sale, method: how }); return; }
+    if (answer.approved || answer.saved) { setDone({ answer, sale, method: how }); return; }
     setCardKey(k => k + 1);    // a token works once: the card is typed again for another try
     if (answer.unsure || answer.pending) setWarn(answer.message || 'The charge didn’t finish. Check History before trying again.');
     else setErr(`Declined: ${answer.message || 'the card was declined'}. Nothing was charged. Enter the card again to retry, or try another card.`);
   };
-  const charge = async (sale: Sale) => {
+  /** Charges the card, or saves an e-transfer or IOS sale (nothing charged). */
+  const submit = async (sale: Sale) => {
     setBusy(true); setErr(null); setWarn(null);
     try {
-      const token = await fields.current!.token();
       const key = newChargeKey();
-      finish(await chargeCard(key, token, input), sale, key, token);
+      if (method === 'card') {
+        const token = await fields.current!.token();
+        finish(await chargeCard(key, token, input), sale, key, token, 'card');
+      } else finish(await recordSale(key, method, input, fromEmail.trim()), sale, key, '', method);
     } catch (e) { setErr(errText(e)); }
     finally { setBusy(false); setConfirm(null); }
   };
-  const chargeAgain = async () => {
+  const again = async () => {
     if (!dup) return;
     const d = dup;
     setBusy(true); setErr(null);
-    try { finish(await chargeCard(d.key, d.token, input, true), d.sale, d.key, d.token); }
-    catch (e) { setErr(errText(e)); setCardKey(k => k + 1); }
+    try {
+      finish(d.method === 'card' ? await chargeCard(d.key, d.token, input, true) : await recordSale(d.key, d.method, input, fromEmail.trim(), true), d.sale, d.key, d.token, d.method);
+    } catch (e) { setErr(errText(e)); setCardKey(k => k + 1); }
     finally { setBusy(false); setDup(null); }
   };
 
   if (done) {
-    const a = done.answer, s = done.sale;
+    const a = done.answer, s = done.sale, how = done.method;
+    const sentWhat = how === 'card' ? 'Receipt' : how === 'etransfer' ? 'The e-transfer details were' : 'A booking confirmation was';
     return (
       <div className="v2-main v2-narrow">
         <Card style={{ maxWidth: 620, margin: '10px auto' }}>
           <div className="v2-row" style={{ gap: 12, marginBottom: 12 }}>
-            <CheckCircle2 size={34} color="#059669" />
-            <div><div style={{ fontSize: 20, fontWeight: 800 }}>Approved · {money(s.total)}</div>
-              <div className="v2-mut">{customerName(s)} · {a.last4 ? `${cardName(a.cardType)} ending ${a.last4}` : 'Card'}</div></div>
+            <CheckCircle2 size={34} color={how === 'card' ? '#059669' : '#0284c7'} />
+            <div><div style={{ fontSize: 20, fontWeight: 800 }}>{how === 'card' ? 'Approved' : how === 'etransfer' ? 'Saved · awaiting e-transfer' : 'Saved · IOS'} · {money(s.total)}</div>
+              <div className="v2-mut">{customerName(s)} · {how === 'card' ? (a.last4 ? `${cardName(a.cardType)} ending ${a.last4}` : 'Card') : how === 'etransfer' ? 'Nothing was charged' : 'Invoice on service date. Nothing was charged'}</div></div>
           </div>
           <table className="v2-table"><tbody>
             {s.items.map((i, n) => <tr key={n}><td>{itemLine(i)}</td><td style={{ textAlign: 'right' }}>{money(i.price)}</td></tr>)}
             <tr><td className="v2-mut">Subtotal</td><td style={{ textAlign: 'right' }}>{money(s.subtotal)}</td></tr>
             <tr><td className="v2-mut">{s.tax_name} ({pct(s.tax_rate)})</td><td style={{ textAlign: 'right' }}>{money(s.tax_amount)}</td></tr>
-            <tr><td><b>Total charged</b></td><td style={{ textAlign: 'right' }}><b>{money(s.total)}</b></td></tr>
+            <tr><td><b>{how === 'card' ? 'Total charged' : WORDS[how].total}</b></td><td style={{ textAlign: 'right' }}><b>{money(s.total)}</b></td></tr>
           </tbody></table>
-          <div className="v2-note">Approval code {a.authCode || '—'} · Bambora transaction {a.transactionId || '—'}</div>
-          {a.receipt === 'sent' && <div className="v2-ok" style={{ marginTop: 12 }}>Receipt emailed to {a.receiptTo}.</div>}
-          {a.receipt === 'failed' && <div className="v2-err" style={{ marginTop: 12 }}>The card was charged, but the receipt email to {a.receiptTo} didn’t send. Send it again from History.</div>}
-          {a.receipt === 'none' && <div className="v2-note" style={{ marginTop: 12 }}>No email address was entered, so no receipt was sent. You can send one from History.</div>}
+          {how === 'card' && <div className="v2-note">Approval code {a.authCode || '—'} · Bambora transaction {a.transactionId || '—'}</div>}
+          {how === 'etransfer' && <><div style={{ height: 12 }} /><EtransferProtocol address={s.address} soldBy={soldBy} amount={s.total} />
+            <div className="v2-note">When the e-transfer arrives, open this sale in History and press “Mark e-transfer received”.</div></>}
+          {a.receipt === 'sent' && <div className="v2-ok" style={{ marginTop: 12 }}>{sentWhat} emailed to {a.receiptTo}.</div>}
+          {a.receipt === 'failed' && <div className="v2-err" style={{ marginTop: 12 }}>{how === 'card' ? 'The card was charged' : 'The sale was saved'}, but the email to {a.receiptTo} didn’t send. Send it again from History.</div>}
+          {a.receipt === 'none' && <div className="v2-note" style={{ marginTop: 12 }}>No email address was entered, so nothing was emailed. You can send it from History.</div>}
           <div className="v2-row" style={{ marginTop: 16 }}><Btn kind="g" icon={Plus} onClick={reset}>New sale</Btn></div>
         </Card>
       </div>
@@ -227,20 +258,33 @@ export const CardProcess: React.FC = () => {
             </div>
             <Field label="Note"><textarea className="v2-input" rows={2} value={f.notes} onChange={set('notes')} placeholder="Anything the office or the crew should know" /></Field>
             <div className="v2-cards-sum">
-              <span>Total price<span className="v2-mut v2-small" style={{ display: 'block', fontWeight: 400 }}>All services added up, tax included{prov ? ` (${prov.tax} ${pct(prov.rate)})` : ''}. This is what the card is charged.</span></span>
+              <span>Total price<span className="v2-mut v2-small" style={{ display: 'block', fontWeight: 400 }}>All services added up, tax included{prov ? ` (${prov.tax} ${pct(prov.rate)})` : ''}. {words.sum}</span></span>
               <b>{money(runningTotal)}</b>
             </div>
           </Card>
-          <Card title="Card"><CardFields key={cardKey} ref={fields} disabled={busy} /></Card>
+          <Card title="How they’re paying">
+            <Pick label="How they’re paying" options={PAYMENT_METHODS} value={method} onChange={k => { setMethod(k); setErr(null); setWarn(null); }} />
+            <div style={{ height: 14 }} />
+            {method === 'card' && <CardFields key={cardKey} ref={fields} disabled={busy} />}
+            {method === 'etransfer' && <>
+              <div className="v2-note" style={{ marginTop: 0, marginBottom: 8 }}>Read this to the customer. Nothing is charged now.</div>
+              <EtransferProtocol address={f.address.trim()} soldBy={soldBy} amount={checked.sale?.total} />
+              <div style={{ height: 12 }} />
+              <Field label="Email the e-transfer will come from" hint="Leave it blank when it is the customer’s email above. It helps accounting match the payment.">
+                <input className="v2-input" value={fromEmail} onChange={e => setFromEmail(e.target.value)} placeholder={f.email.trim() || 'name@example.com'} inputMode="email" autoComplete="off" /></Field>
+            </>}
+            {method === 'ios' && <div className="v2-cards-how"><div><b>Invoice on service date</b></div>
+              <div className="v2-mut v2-small">Nothing is collected now. The customer is invoiced on the day the work is done, and is emailed a booking confirmation with the amount.</div></div>}
+          </Card>
         </div>
         <div className="v2-cards-side">
-          <Card title="Charge">
+          <Card title={words.side}>
             {checked.sale ? (
               <table className="v2-table"><tbody>
                 {checked.sale.items.map((i, n) => <tr key={n}><td>{itemLine(i)}</td><td style={{ textAlign: 'right' }}>{money(i.price)}</td></tr>)}
                 <tr><td className="v2-mut">Subtotal</td><td style={{ textAlign: 'right' }}>{money(checked.sale.subtotal)}</td></tr>
                 <tr><td className="v2-mut">{checked.sale.tax_name} ({pct(checked.sale.tax_rate)})</td><td style={{ textAlign: 'right' }}>{money(checked.sale.tax_amount)}</td></tr>
-                <tr><td><b>Total to charge</b></td><td style={{ textAlign: 'right' }}><b>{money(checked.sale.total)}</b></td></tr>
+                <tr><td><b>{words.total}</b></td><td style={{ textAlign: 'right' }}><b>{money(checked.sale.total)}</b></td></tr>
               </tbody></table>
             ) : (
               <div className="v2-mut" style={{ fontSize: 14 }}>{runningTotal > 0 ? <>Total so far <b style={{ color: '#111827' }}>{money(runningTotal)}</b>{prov ? `, ${prov.tax} ${pct(prov.rate)} included` : ''}</> : 'Fill in the sale to see the total.'}</div>
@@ -248,33 +292,39 @@ export const CardProcess: React.FC = () => {
             {tried && checked.errors && <div className="v2-err" style={{ marginTop: 12 }}>{checked.errors.map((e, i) => <div key={i}>{e.charAt(0).toUpperCase() + e.slice(1)}</div>)}</div>}
             {err && <div className="v2-err" style={{ marginTop: 12 }}>{err}</div>}
             {warn && <div className="v2-warn" style={{ marginTop: 12 }}>{warn}</div>}
-            <Btn kind="g" icon={CreditCard} style={{ width: '100%', justifyContent: 'center', marginTop: 14, padding: '12px 14px', fontSize: 16 }} disabled={busy}
-              onClick={() => { setTried(true); setErr(null); setWarn(null); if (checked.sale) setConfirm(checked.sale); }}>
-              {busy ? 'Charging…' : checked.sale ? `Charge ${money(checked.sale.total)}` : 'Charge'}
+            <Btn kind="g" icon={method === 'card' ? CreditCard : method === 'etransfer' ? Landmark : FileText} style={{ width: '100%', justifyContent: 'center', marginTop: 14, padding: '12px 14px', fontSize: 16 }} disabled={busy}
+              onClick={() => {
+                setTried(true); setErr(null); setWarn(null);
+                if (method === 'etransfer' && fromEmail.trim() && !EMAIL_RE.test(fromEmail.trim())) { setErr('The e-transfer email address doesn’t look right.'); return; }
+                if (checked.sale) setConfirm(checked.sale);
+              }}>
+              {busy ? words.busy : words.button(checked.sale ? money(checked.sale.total) : '')}
             </Btn>
-            <div className="v2-note">You’ll confirm the amount before the card is charged.</div>
+            <div className="v2-note">{words.note}</div>
           </Card>
         </div>
       </div>
 
       {confirm && (
-        <Modal title={`Charge ${money(confirm.total)}?`} onClose={() => { if (!busy) setConfirm(null); }}
-          footer={<><Btn onClick={() => setConfirm(null)} disabled={busy}>Cancel</Btn><Btn kind="g" icon={CreditCard} onClick={() => charge(confirm)} disabled={busy}>{busy ? 'Charging…' : `Charge ${money(confirm.total)}`}</Btn></>}>
+        <Modal title={words.ask(money(confirm.total))} onClose={() => { if (!busy) setConfirm(null); }}
+          footer={<><Btn onClick={() => setConfirm(null)} disabled={busy}>Cancel</Btn><Btn kind="g" icon={method === 'card' ? CreditCard : Save} onClick={() => submit(confirm)} disabled={busy}>{busy ? words.busy : words.button(money(confirm.total))}</Btn></>}>
           <div style={{ fontSize: 15, lineHeight: 1.6 }}>
             <b>{customerName(confirm)}</b><br />{addressLine(confirm)}<br />
             {confirm.items.map((i, n) => <div key={n}>{itemLine(i)} · {money(i.price)}</div>)}
             {propertyFlags(confirm) && <div>{propertyFlags(confirm)}</div>}
-            <div className="v2-mut" style={{ marginTop: 8 }}>{confirm.tax_name} {pct(confirm.tax_rate)} included: {money(confirm.tax_amount)}. The card is charged as soon as you confirm.
-              {confirm.email ? ` The receipt goes to ${confirm.email}.` : ' No email address, so no receipt is sent.'}</div>
+            <div className="v2-mut" style={{ marginTop: 8 }}>{confirm.tax_name} {pct(confirm.tax_rate)} included: {money(confirm.tax_amount)}.{' '}
+              {method === 'card' ? 'The card is charged as soon as you confirm.' : method === 'etransfer' ? 'Nothing is charged. The sale waits for the e-transfer.' : 'Nothing is charged. The customer is invoiced on the service date.'}
+              {confirm.email ? ` ${method === 'card' ? 'The receipt goes' : method === 'etransfer' ? 'The e-transfer details go' : 'A booking confirmation goes'} to ${confirm.email}.` : ' No email address, so nothing is emailed.'}</div>
           </div>
         </Modal>
       )}
       {dup && (
-        <Modal title="This looks already charged" onClose={() => { if (!busy) { setDup(null); setCardKey(k => k + 1); } }}
-          footer={<><Btn onClick={() => { setDup(null); setCardKey(k => k + 1); }} disabled={busy}>Don’t charge</Btn><Btn kind="r" onClick={chargeAgain} disabled={busy}>{busy ? 'Charging…' : `Charge ${money(dup.sale.total)} again`}</Btn></>}>
+        <Modal title="This looks like the same sale" onClose={() => { if (!busy) { setDup(null); setCardKey(k => k + 1); } }}
+          footer={<><Btn onClick={() => { setDup(null); setCardKey(k => k + 1); }} disabled={busy}>{dup.method === 'card' ? 'Don’t charge' : 'Don’t save'}</Btn><Btn kind="r" onClick={again} disabled={busy}>{busy ? WORDS[dup.method].busy : dup.method === 'card' ? `Charge ${money(dup.sale.total)} again` : 'Save it anyway'}</Btn></>}>
           <div style={{ fontSize: 15, lineHeight: 1.6 }}>
-            {money(dup.info.total)} was approved for this customer at {when(dup.info.at)} by {dup.info.by}{dup.info.last4 ? ` (card ending ${dup.info.last4})` : ''}.
-            <div className="v2-mut" style={{ marginTop: 8 }}>Nothing has been charged this time. Only charge again if this is a second, separate sale.</div>
+            A sale of {money(dup.info.total)} for this customer was already saved at {when(dup.info.at)} by {dup.info.by}
+            {dup.info.method === 'etransfer' ? ' (e-transfer)' : dup.info.method === 'ios' ? ' (IOS)' : dup.info.last4 ? ` (card ending ${dup.info.last4})` : ''}.
+            <div className="v2-mut" style={{ marginTop: 8 }}>Nothing has been {dup.method === 'card' ? 'charged' : 'saved'} this time. Only go ahead if this is a second, separate sale.</div>
           </div>
         </Modal>
       )}
@@ -283,10 +333,11 @@ export const CardProcess: React.FC = () => {
 };
 
 // ───────────── History ─────────────
-type Show = 'all' | 'approved' | 'other';
+type Show = 'all' | SaleGroup;
 export const CardHistory: React.FC = () => {
   const today = useMemo(() => new Date(), []);
-  const [from, setFrom] = useState(() => isoDay(new Date(today.getTime() - 30 * 86400000)));
+  // the list of everyone booked by phone ahead of the season: it opens on the last six months, not just the last few weeks
+  const [from, setFrom] = useState(() => isoDay(new Date(today.getTime() - 183 * 86400000)));
   const [to, setTo] = useState(() => isoDay(today));
   const [q, setQ] = useState('');
   const [show, setShow] = useState<Show>('all');
@@ -294,9 +345,9 @@ export const CardHistory: React.FC = () => {
   const list = useLoad(() => cardSales(from, to), [from, to]);
   const all = list.data || [];
   const found = useMemo(() => searchSales(all, q), [all, q]);
-  const rows = found.filter(s => (show === 'all' ? true : show === 'approved' ? s.status === 'approved' : s.status !== 'approved'));
-  const approved = found.filter(s => s.status === 'approved');
-  const sum = approved.reduce((t, s) => t + s.total, 0);
+  const rows = found.filter(s => show === 'all' || saleGroup(s) === show);
+  const paid = found.filter(s => saleGroup(s) === 'paid'), owing = found.filter(s => saleGroup(s) === 'owing');
+  const sum = paid.reduce((t, s) => t + s.total, 0), owed = owing.reduce((t, s) => t + s.total, 0);
   const download = () => {
     const url = URL.createObjectURL(new Blob([`﻿${salesCsv(rows)}`], { type: 'text/csv;charset=utf-8' }));
     const a = document.createElement('a'); a.href = url; a.download = `card-sales-${from}-to-${to}.csv`; a.click();
@@ -304,21 +355,22 @@ export const CardHistory: React.FC = () => {
   };
   return (
     <div className="v2-main">
-      <div className="v2-head"><span className="v2-h1">History</span><span className="v2-mut">{approved.length} approved · {money(sum)}</span><span className="v2-spacer" />
+      <div className="v2-head"><span className="v2-h1">History</span><span className="v2-mut">{paid.length} paid · {money(sum)}{owing.length ? ` · ${owing.length} owing · ${money(owed)}` : ''}</span><span className="v2-spacer" />
         <Btn icon={Download} onClick={download} disabled={!rows.length}>Export</Btn></div>
       <div className="v2-row" style={{ marginBottom: 12 }}>
-        <input className="v2-input" style={{ maxWidth: 300 }} placeholder="Search name, phone, email, address, card…" value={q} onChange={e => setQ(e.target.value)} />
+        <input className="v2-input" style={{ maxWidth: 300 }} placeholder="Search name, phone, email, address, card, e-transfer…" value={q} onChange={e => setQ(e.target.value)} />
         <label className="v2-row v2-small v2-mut" style={{ gap: 6 }}>From <input type="date" className="v2-input" style={{ width: 150 }} value={from} max={to} onChange={e => e.target.value && setFrom(e.target.value)} /></label>
         <label className="v2-row v2-small v2-mut" style={{ gap: 6 }}>To <input type="date" className="v2-input" style={{ width: 150 }} value={to} min={from} onChange={e => e.target.value && setTo(e.target.value)} /></label>
         <span className="v2-spacer" />
-        <Tabs<Show> value={show} onChange={setShow} items={[{ key: 'all', label: 'All', count: found.length }, { key: 'approved', label: 'Approved', count: approved.length }, { key: 'other', label: 'Not approved', count: found.length - approved.length }]} />
+        <Tabs<Show> value={show} onChange={setShow} items={[{ key: 'all', label: 'All', count: found.length }, { key: 'paid', label: 'Paid', count: paid.length }, { key: 'owing', label: 'Owing', count: owing.length },
+          { key: 'failed', label: 'Didn’t go through', count: found.length - paid.length - owing.length }]} />
       </div>
       <ErrorBox error={list.error} />
       {list.loading && !list.data ? <Loading /> : (
         <Card style={{ padding: 0 }}>
           <div className="v2-table-wrap">
             <table className="v2-table">
-              <thead><tr><th>When</th><th>Customer</th><th>Where</th><th>Sold</th><th style={{ textAlign: 'right' }}>Charged</th><th>Card</th><th>Status</th><th>Sold by</th></tr></thead>
+              <thead><tr><th>When</th><th>Customer</th><th>Where</th><th>Sold</th><th style={{ textAlign: 'right' }}>Total</th><th>Paid by</th><th>Status</th><th>Sold by</th></tr></thead>
               <tbody>
                 {rows.map(s => (
                   <tr key={s.id} className="click" onClick={() => setOpen(s)}>
@@ -327,12 +379,12 @@ export const CardHistory: React.FC = () => {
                     <td>{s.address}<div className="v2-mut v2-small">{[s.city, s.province].filter(Boolean).join(', ')}</div></td>
                     <td>{s.items.map((i, n) => <div key={n}>{itemLine(i)}</div>)}</td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}><b>{money(s.total)}</b><div className="v2-mut v2-small">{s.tax_name} {money(s.tax_amount)}</div></td>
-                    <td style={{ whiteSpace: 'nowrap' }}>{cardOf(s) || '—'}</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>{paidWith(s) || '—'}</td>
                     <td><Tag tone={STATUS_TONE[s.status]}>{STATUS_LABEL[s.status]}</Tag></td>
                     <td>{s.processed_by_name}</td>
                   </tr>
                 ))}
-                {rows.length === 0 && <tr><td colSpan={8} className="v2-mut" style={{ padding: 18 }}>{all.length ? 'Nothing matches.' : 'No cards have been processed in these dates.'}</td></tr>}
+                {rows.length === 0 && <tr><td colSpan={8} className="v2-mut" style={{ padding: 18 }}>{all.length ? 'Nothing matches.' : 'No sales in these dates.'}</td></tr>}
               </tbody>
             </table>
           </div>
@@ -347,20 +399,45 @@ const NOTE: Partial<Record<SaleStatus, string>> = {
   error: 'Bambora never answered, so this may or may not have been charged. Look it up in Bambora before charging the card again.',
   processing: 'This attempt never finished. Look it up in Bambora before charging the card again.',
 };
-const SaleDetail: React.FC<{ sale: CardSale; onClose: () => void; onChanged: () => void }> = ({ sale: s, onClose, onChanged }) => {
+const SaleDetail: React.FC<{ sale: CardSale; onClose: () => void; onChanged: () => void }> = ({ sale, onClose, onChanged }) => {
+  const [s, setS] = useState(sale);
   const [email, setEmail] = useState(s.email || s.receipt_to || '');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'send' | 'received' | null>(null);
+  const [sure, setSure] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const group = saleGroup(s);
+  const how = s.payment_method || 'card';
   const send = async () => {
-    setBusy(true); setMsg(null);
-    try { const r = await resendReceipt(s.id, email.trim()); setMsg({ ok: true, text: `Receipt sent to ${r.to}.` }); onChanged(); }
+    setBusy('send'); setMsg(null);
+    try { const r = await resendReceipt(s.id, email.trim()); setMsg({ ok: true, text: `Sent to ${r.to}.` }); onChanged(); }
     catch (e) { setMsg({ ok: false, text: errText(e) }); }
-    finally { setBusy(false); }
+    finally { setBusy(null); }
+  };
+  const received = async () => {
+    setBusy('received'); setMsg(null);
+    try {
+      const a = await markReceived(s.id);
+      setS({ ...s, status: 'received', paid_at: new Date().toISOString() });
+      setMsg({ ok: a.receipt !== 'failed', text: a.receipt === 'sent' ? `Marked received. The receipt was emailed to ${a.receiptTo}.` : a.receipt === 'failed' ? 'Marked received, but the receipt email didn’t send. Send it below.' : 'Marked received. There is no email address, so no receipt was sent.' });
+      onChanged();
+    } catch (e) { setMsg({ ok: false, text: errText(e) }); }
+    finally { setBusy(null); setSure(false); }
   };
   const fact = (l: string, v: React.ReactNode) => <tr><td className="v2-mut" style={{ whiteSpace: 'nowrap', width: 150 }}>{l}</td><td>{v || '—'}</td></tr>;
+  const sendLabel = group === 'paid' ? 'Send the receipt' : how === 'etransfer' ? 'Send the e-transfer details' : 'Send the booking confirmation';
   return (
     <Modal title={<>{customerName(s)} · {money(s.total)} <Tag tone={STATUS_TONE[s.status]}>{STATUS_LABEL[s.status]}</Tag></>} onClose={onClose}>
-      {s.status !== 'approved' && <div className={s.status === 'declined' ? 'v2-err' : 'v2-warn'} style={{ marginBottom: 12 }}>{s.status === 'declined' ? `Declined: ${s.message || 'no reason given'}. Nothing was charged.` : NOTE[s.status]}</div>}
+      {group === 'failed' && <div className={s.status === 'declined' ? 'v2-err' : 'v2-warn'} style={{ marginBottom: 12 }}>{s.status === 'declined' ? `Declined: ${s.message || 'no reason given'}. Nothing was charged.` : NOTE[s.status]}</div>}
+      {s.status === 'awaiting' && (
+        <div className="v2-warn" style={{ marginBottom: 12 }}>
+          Waiting for an e-transfer of {money(s.total)}. Nothing has been paid yet.
+          <div className="v2-row" style={{ marginTop: 8 }}>
+            {!sure ? <Btn kind="g" icon={CheckCircle2} onClick={() => setSure(true)} disabled={busy !== null}>Mark e-transfer received</Btn>
+              : <><span>The {money(s.total)} has arrived?</span><Btn kind="g" onClick={received} disabled={busy !== null}>{busy === 'received' ? 'Saving…' : 'Yes, it’s in'}</Btn><Btn onClick={() => setSure(false)} disabled={busy !== null}>Not yet</Btn></>}
+          </div>
+        </div>
+      )}
+      {s.status === 'ios' && <div className="v2-note" style={{ marginTop: 0, marginBottom: 12 }}>IOS: nothing has been collected. The customer is invoiced on the service date.</div>}
       <table className="v2-table"><tbody>
         {fact('When', `${when(s.created_at)} ET`)}
         {fact('Sold by', s.processed_by_name)}
@@ -369,22 +446,25 @@ const SaleDetail: React.FC<{ sale: CardSale; onClose: () => void; onChanged: () 
         {fact('Service address', addressLine(s))}
         {fact('Sold', s.items.map((i, n) => <div key={n}>{itemLine(i)}{i.price != null ? ` · ${money(i.price)}` : ''}</div>))}
         {propertyFlags(s) && fact('Property', propertyFlags(s))}
-        {fact('Charged', <>{money(s.total)} <span className="v2-mut">({money(s.subtotal)} + {s.tax_name} {pct(s.tax_rate)} {money(s.tax_amount)})</span></>)}
-        {fact('Card', cardOf(s))}
-        {fact('Approval code', s.auth_code)}
-        {fact('Bambora transaction', s.transaction_id)}
-        {fact('Receipt', s.receipt_sent_at ? `Sent to ${s.receipt_to} · ${when(s.receipt_sent_at)}` : s.receipt_error ? `Didn’t send to ${s.receipt_to}` : s.status === 'approved' ? 'Not sent' : '')}
+        {fact(how === 'card' ? 'Charged' : 'Total', <>{money(s.total)} <span className="v2-mut">({money(s.subtotal)} + {s.tax_name} {pct(s.tax_rate)} {money(s.tax_amount)})</span></>)}
+        {fact('Paid by', how === 'card' ? cardOf(s) : PAYMENT_METHODS.find(m => m.key === how)?.label)}
+        {how === 'card' && fact('Approval code', s.auth_code)}
+        {how === 'card' && fact('Bambora transaction', s.transaction_id)}
+        {how === 'etransfer' && fact('E-transfer from', s.etransfer_email)}
+        {how === 'etransfer' && fact('They write', etransferMemo(s.address, s.processed_by_name))}
+        {s.status === 'received' && fact('Received', `${s.paid_at ? when(s.paid_at) : ''}${s.paid_by_name ? ` · marked by ${s.paid_by_name}` : ''}`)}
+        {fact('Emailed', s.receipt_sent_at ? `Sent to ${s.receipt_to} · ${when(s.receipt_sent_at)}` : s.receipt_error ? `Didn’t send to ${s.receipt_to}` : group === 'failed' ? '' : 'Not sent')}
         {s.notes && fact('Note', s.notes)}
       </tbody></table>
-      {s.status === 'approved' && (
+      {group !== 'failed' && (
         <div style={{ marginTop: 14 }}>
-          <span className="v2-label">Send the receipt{s.receipt_sent_at ? ' again' : ''}</span>
+          <span className="v2-label">{sendLabel}{s.receipt_sent_at ? ' again' : ''}</span>
           <div className="v2-row"><input className="v2-input" style={{ flex: 1, minWidth: 200 }} value={email} onChange={e => setEmail(e.target.value)} placeholder="Email address" inputMode="email" />
-            <Btn kind="g" icon={Send} onClick={send} disabled={busy || !EMAIL_RE.test(email.trim())}>{busy ? 'Sending…' : 'Send receipt'}</Btn></div>
-          {msg && <div className={msg.ok ? 'v2-ok' : 'v2-err'} style={{ marginTop: 10 }}>{msg.text}</div>}
-          <div className="v2-note">A refund is done in Bambora with the transaction number above.</div>
+            <Btn kind="g" icon={Send} onClick={send} disabled={busy !== null || !EMAIL_RE.test(email.trim())}>{busy === 'send' ? 'Sending…' : 'Send'}</Btn></div>
+          {how === 'card' && <div className="v2-note">A refund is done in Bambora with the transaction number above.</div>}
         </div>
       )}
+      {msg && <div className={msg.ok ? 'v2-ok' : 'v2-err'} style={{ marginTop: 10 }}>{msg.text}</div>}
     </Modal>
   );
 };
@@ -395,8 +475,9 @@ export const CardReceipt: React.FC = () => {
   const [draft, setDraft] = useState<ReceiptTemplate | null>(null);
   const [busy, setBusy] = useState<'save' | 'test' | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [view, setView] = useState<PaymentMethod>('card');
   useEffect(() => { if (tpl.data && !draft) setDraft({ subject: tpl.data.subject, greeting: tpl.data.greeting, closing: tpl.data.closing, footer: tpl.data.footer }); }, [tpl.data, draft]);
-  const sample = useMemo(() => sampleReceipt(), []);
+  const sample = useMemo(() => sampleReceipt(new Date().toISOString(), { method: view, paid: view === 'card' }), [view]);
   const mail = useMemo(() => (draft ? renderReceipt(draft, sample) : null), [draft, sample]);
   if (tpl.error) return <div className="v2-main v2-narrow"><ErrorBox error={tpl.error} /></div>;
   if (!tpl.data || !draft || !mail) return <div className="v2-main v2-narrow"><Loading /></div>;
@@ -435,7 +516,9 @@ export const CardReceipt: React.FC = () => {
         </div>
         <div>
           <Card title="What the customer gets" right={<span className="v2-mut v2-small">Sample sale</span>}>
-            <div className="v2-small v2-mut" style={{ marginBottom: 8 }}>Subject: <b style={{ color: '#111827' }}>{mail.subject}</b></div>
+            <Tabs<PaymentMethod> value={view} onChange={setView} items={[{ key: 'card', label: 'Card receipt' }, { key: 'etransfer', label: 'E-transfer' }, { key: 'ios', label: 'IOS' }]} />
+            <div className="v2-small v2-mut" style={{ margin: '10px 0 8px' }}>Subject: <b style={{ color: '#111827' }}>{mail.subject}</b>
+              {view !== 'card' && <span style={{ display: 'block', marginTop: 4 }}>This one goes out when the sale is saved. Its opening lines are fixed; the wording after the details and the small print are yours. Once an e-transfer is marked received, the customer gets the receipt.</span>}</div>
             <iframe title="Receipt preview" sandbox="" srcDoc={mail.html} style={{ width: '100%', height: 620, border: '1px solid #e5e7eb', borderRadius: 10, background: '#fff' }} />
           </Card>
         </div>

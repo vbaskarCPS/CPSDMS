@@ -1,8 +1,8 @@
 // Card Processing: the sale check, the tax inside a price and the receipt (supabase/functions/card-sale/sale.ts),
 // and the form and history helpers (src/v2/lib/cardSales.ts).
 import { describe, expect, it } from 'vitest';
-import { asksTiming, checkSale, DEFAULT_TEMPLATE, itemLine, propertyFlags, renderReceipt, sampleReceipt, taxInside, type SaleInput } from '../../../supabase/functions/card-sale/sale';
-import { blankItem, itemsToInput, salesCsv, searchSales, type CardSale } from './cardSales';
+import { asksTiming, checkSale, DEFAULT_TEMPLATE, etransferMemo, itemLine, mailKind, propertyFlags, renderReceipt, sampleReceipt, taxInside, type SaleInput } from '../../../supabase/functions/card-sale/sale';
+import { blankItem, itemsToInput, paidWith, saleGroup, salesCsv, searchSales, type CardSale } from './cardSales';
 
 const input = (over: Partial<SaleInput> = {}): SaleInput => ({
   first_name: ' Ann ', last_name: 'Lee', phone: '(604) 555-0100', email: 'Ann@Example.com', address: '12 Oak St', city: 'Surrey', province: 'BC', postal_code: 'v3s 1a1',
@@ -96,6 +96,52 @@ describe('renderReceipt', () => {
   });
 });
 
+describe('e-transfer and IOS', () => {
+  const now = '2026-12-01T20:00:00Z';
+  it('tells the customer what to write in the e-transfer message', () => {
+    expect(etransferMemo('12 Oak St', 'Sam Roy')).toBe('12 Oak St, Sam R.');
+    expect(etransferMemo('12 Oak St', 'Mary Ann De Souza')).toBe('12 Oak St, Mary S.');
+    expect(etransferMemo('12 Oak St', 'Cher')).toBe('12 Oak St, Cher');
+    expect(etransferMemo('12 Oak St', null)).toBe('12 Oak St');
+  });
+  it('picks the email by how they pay and whether the money is in', () => {
+    expect(mailKind({})).toBe('receipt');
+    expect(mailKind({ method: 'card', paid: false })).toBe('receipt');
+    expect(mailKind({ method: 'etransfer', paid: false })).toBe('etransfer');
+    expect(mailKind({ method: 'etransfer', paid: true })).toBe('receipt');
+    expect(mailKind({ method: 'ios' })).toBe('ios');
+  });
+  it('emails how to pay by e-transfer, without calling it a receipt', () => {
+    const { subject, text, html } = renderReceipt(DEFAULT_TEMPLATE, sampleReceipt(now, { method: 'etransfer', paid: false }));
+    expect(subject).toBe('Your Property Stars booking: how to pay by e-transfer');
+    expect(text).toContain('Here are the details of your booking.');
+    expect(text).not.toContain('Here is your receipt');
+    expect(text).toContain('Total to send by e-transfer: $395.50');
+    expect(text).toContain('Send an Interac e-Transfer of $395.50 to accounting@property-stars.com.');
+    expect(text).toContain('In the message, write: 123 Maple Street, Sam R.');
+    expect(text).not.toContain('Paid with');
+    expect(text).not.toContain('spring');
+    expect(html).toContain('How to pay');
+    expect(html).toContain('Booking confirmation');
+  });
+  it('emails an IOS booking confirmation with the amount due on the service date', () => {
+    const { subject, text } = renderReceipt(DEFAULT_TEMPLATE, sampleReceipt(now, { method: 'ios' }));
+    expect(subject).toBe('Your Property Stars booking confirmation');
+    expect(text).toContain('Total due on your service date: $395.50');
+    expect(text).toContain('Nothing is due today. You will be invoiced on your service date.');
+    expect(text).toContain('Payment: Invoiced on your service date');
+    expect(text).not.toContain('e-Transfer');
+  });
+  it('sends a real receipt once the e-transfer is in', () => {
+    const { subject, text } = renderReceipt(DEFAULT_TEMPLATE, sampleReceipt(now, { method: 'etransfer', paid: true, card_type: null, last4: null, transaction_id: null }));
+    expect(subject).toBe('Your Property Stars receipt');
+    expect(text).toContain('Here is your receipt.');
+    expect(text).toContain('Total paid: $395.50');
+    expect(text).toContain('Paid with: Interac e-Transfer');
+    expect(text).not.toContain('Reference');
+  });
+});
+
 describe('the form and the history', () => {
   it('starts a service on full property and sends timing only where it is asked', () => {
     expect(blankItem(1)).toEqual({ id: 1, service: '', description: '', property_type: 'FP', timing: '', price: '' });
@@ -110,7 +156,7 @@ describe('the form and the history', () => {
   const sale = (over: Partial<CardSale> = {}): CardSale => ({
     id: '1', created_at: '2026-11-24T23:30:00Z', processed_by_name: 'Sam Roy', first_name: 'Ann', last_name: 'Lee', phone: '(604) 555-0100', email: 'ann@example.com',
     address: '12 Oak St', city: 'Surrey', province: 'BC', postal_code: 'V3S 1A1', items: [{ service: 'aeration', label: 'Aeration', property_type: 'FP', timing: null, price: 105 }],
-    locked_gate: false, sprinklers: false, total: 105, subtotal: 100, tax_amount: 5, tax_name: 'GST', tax_rate: 0.05, notes: null, status: 'approved', transaction_id: '10000123', auth_code: 'TEST',
+    locked_gate: false, sprinklers: false, payment_method: 'card', etransfer_email: null, paid_at: '2026-11-24T23:30:00Z', paid_by_name: null, total: 105, subtotal: 100, tax_amount: 5, tax_name: 'GST', tax_rate: 0.05, notes: null, status: 'approved', transaction_id: '10000123', auth_code: 'TEST',
     card_type: 'VI', last4: '4242', message: 'Approved', receipt_to: 'ann@example.com', receipt_sent_at: '2026-11-24T23:30:05Z', receipt_error: null, ...over,
   });
   it('searches by name, phone digits, city, service and card', () => {
@@ -121,10 +167,20 @@ describe('the form and the history', () => {
     expect(searchSales(list, '1111').map(s => s.id)).toEqual(['2']);
     expect(searchSales(list, '').length).toBe(2);
   });
+  it('groups sales into paid, owing and not gone through, and names how each is paid', () => {
+    expect((['approved', 'received', 'awaiting', 'ios', 'declined', 'error', 'processing'] as const).map(status => saleGroup({ status })))
+      .toEqual(['paid', 'paid', 'owing', 'owing', 'failed', 'failed', 'failed']);
+    expect(paidWith(sale())).toBe('Visa ••4242');
+    expect(paidWith(sale({ payment_method: 'etransfer', last4: null }))).toBe('E-transfer');
+    expect(paidWith(sale({ payment_method: 'ios', last4: null }))).toBe('IOS');
+    const owed = salesCsv([sale({ payment_method: 'etransfer', status: 'awaiting', paid_at: null, last4: null, card_type: null, auth_code: null, transaction_id: null })]).split('\n')[1];
+    expect(owed).toContain('2026-11-24,18:30,E-transfer,Awaiting e-transfer,,Ann,Lee');
+    expect(searchSales([sale(), sale({ id: '2', payment_method: 'ios', status: 'ios', last4: null })], 'ios').map(x => x.id)).toEqual(['2']);
+  });
   it('exports one row per attempt, quoting what needs it', () => {
     const csv = salesCsv([sale({ address: '12 Oak St, Unit 4', notes: 'said "call first"', locked_gate: true })]).split('\n');
-    expect(csv[0].startsWith('Date,Time (ET),Status,First name')).toBe(true);
-    expect(csv[1]).toContain('2026-11-24,18:30,Approved,Ann,Lee');
+    expect(csv[0].startsWith('Date,Time (ET),Payment,Status,Paid on,First name')).toBe(true);
+    expect(csv[1]).toContain('2026-11-24,18:30,Card,Approved,2026-11-24,Ann,Lee');
     expect(csv[1]).toContain('"12 Oak St, Unit 4"');
     expect(csv[1]).toContain('Aeration · Full property $105.00,Locked gate,105.00,100.00,GST 5%,5.00,Sam Roy,Visa ••4242,TEST,10000123');
     expect(csv[1]).toContain('"said ""call first"""');

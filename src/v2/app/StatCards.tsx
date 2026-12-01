@@ -127,11 +127,11 @@ export const StatCards: React.FC<{ comps: Component[]; onOpen: (c: Component) =>
       {cards && (() => {
         const c = cardNums.data;
         return (
-          <StatCard comp={cards} onOpen={() => onOpen(cards)} loading={cardNums.loading} error={cardNums.error} caption="Cards charged over the phone"
+          <StatCard comp={cards} onOpen={() => onOpen(cards)} loading={cardNums.loading} error={cardNums.error} caption="Phone sales: card, e-transfer and IOS"
             kpis={c ? [
-              { label: 'Charged today', value: $(Number(c.today_total)), sub: `${n(Number(c.today_n))} sale${Number(c.today_n) === 1 ? '' : 's'}`, tone: 'green', to: '/app/cards/history' },
+              { label: 'Paid today', value: $(Number(c.today_total)), sub: `${n(Number(c.today_n))} sale${Number(c.today_n) === 1 ? '' : 's'}`, tone: 'green', to: '/app/cards/history' },
               { label: 'This month', value: $(Number(c.month_total)), sub: `${n(Number(c.month_n))} sale${Number(c.month_n) === 1 ? '' : 's'}`, to: '/app/cards/history' },
-              { label: 'Declined today', value: n(Number(c.today_declined)), tone: Number(c.today_declined) ? 'amber' : undefined, to: '/app/cards/history' },
+              { label: 'Awaiting e-transfer', value: $(Number(c.awaiting_total || 0)), sub: `${n(Number(c.awaiting_n || 0))} sale${Number(c.awaiting_n) === 1 ? '' : 's'}`, tone: Number(c.awaiting_n) ? 'amber' : undefined, to: '/app/cards/history' },
             ] : null} />
         );
       })()}
