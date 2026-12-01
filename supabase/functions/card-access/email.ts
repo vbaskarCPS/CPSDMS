@@ -3,12 +3,16 @@
 
 export const APP_URL = 'https://propertystars.app';
 const LOGO_URL = 'https://mipvcafqrmwxnoqmicxh.supabase.co/storage/v1/object/public/logos/logo-white.png';
+const ETRANSFER_TO = 'accounting@property-stars.com';   // the same address as card-sale/sale.ts
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 export const ACCESS_STEPS = [
-  'Fill in the customer, the service address and what they bought. The price you type is the full price, tax included.',
-  'Type the card into the secure card fields, press Charge and confirm the amount.',
-  'The customer gets a receipt by email, and the sale is saved in History for everyone with access.',
+  'Fill in the customer, the service address and what they bought. The price you type for each service is the full price, tax included.',
+  'Pick how they’re paying: credit card, e-transfer or IOS (invoice on service date).',
+  'Credit card: type the card into the secure card fields, press Charge and confirm the amount. The customer is emailed a receipt.',
+  `E-transfer: nothing is charged. The customer sends it to ${ETRANSFER_TO} and writes the street address plus your first name and last initial in the message. They are emailed these instructions. When the money arrives, open the sale in History and press “Mark e-transfer received”, which sends the receipt.`,
+  'IOS: nothing is collected now. The customer is emailed a booking confirmation with the amount due on their service date.',
+  'History is the list of every customer booked by phone, for everyone with access: Paid, Owing (e-transfers awaited and IOS) and Didn’t go through.',
 ];
 
 export function accessEmail(p: { firstName: string; username: string | null; grantedBy: string | null; appUrl?: string }): { subject: string; html: string; text: string } {
@@ -16,7 +20,7 @@ export function accessEmail(p: { firstName: string; username: string | null; gra
   const link = `${app}/app/cards`;
   const subject = 'You can now process cards in the Property Stars app';
   const by = p.grantedBy ? `${p.grantedBy} turned on Card Processing for your account.` : 'Card Processing is now turned on for your account.';
-  const intro = `${by} You can take a customer’s card over the phone and charge it through Bambora.`;
+  const intro = `${by} You can book a customer over the phone: charge their card through Bambora, or take the booking by e-transfer or IOS (invoice on service date).`;
   const where = `Sign in at ${app.replace(/^https?:\/\//, '')}/app, open the menu at the top left and choose Card Processing.`;
   const first = 'The first time you sign in, the app walks you through it.';
   const P = 'margin:0 0 16px;color:#374151;font-size:15px;line-height:1.6;';
