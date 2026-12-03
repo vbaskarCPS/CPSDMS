@@ -1,10 +1,10 @@
 // src/v2/features/rep/RepApp.tsx — the MainstreetAI rep app (/app/rep). A rep only ever lands here:
-// a map of all their zones (the home screen), the zone list, follow-ups, "Visits & Onboardings" (the
-// leaderboards, today against their own visits goal, their numbers), and Settings (the gear: follow-up emails). MainstreetAI only, no Property Stars. Managing reps is in the
+// a map of all their zones (the home screen), the zone list, Leads (everything they added, in a list, with editing),
+// follow-ups, "Stats" (Visits & Onboardings: the leaderboards, today against their own visits goal, their numbers), and Settings (the gear: follow-up emails). MainstreetAI only, no Property Stars. Managing reps is in the
 // management portal.
 import React, { useMemo, useState } from 'react';
 import { Link, Navigate, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Bell, CalendarPlus, Clock, Flame, LayoutList, List, LogOut, Mail, Map as MapIcon, Pencil, Settings as Gear, Trophy } from 'lucide-react';
+import { ArrowLeft, Bell, CalendarPlus, ClipboardList, Clock, Flame, LayoutList, List, LogOut, Mail, Map as MapIcon, Pencil, Settings as Gear, Trophy } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { useLoad } from '../../lib/data';
 import {
@@ -22,6 +22,7 @@ import { MsLogo, MsTab } from '../../ui/MsLogo';
 import { BusinessSheet } from './BusinessSheet';
 import { FollowupEmails } from './FollowupEmails';
 import { HomeMap } from './HomeMap';
+import { Leads } from './Leads';
 import { RepMapView } from './RepMapView';
 import { RepSettings } from './RepSettings';
 import { WhatsNew } from './WhatsNew';
@@ -40,6 +41,7 @@ export const RepApp: React.FC = () => {
         <Route index element={<Frame full><HomeMap /></Frame>} />
         <Route path="zones" element={<Frame><Zones /></Frame>} />
         <Route path="zone/:zone/:campaign" element={<Frame full><ZoneScreen /></Frame>} />
+        <Route path="leads" element={<Frame><Leads /></Frame>} />
         <Route path="inbox" element={<Frame mail><MailApp quick={REP_QUICK} /></Frame>} />
         <Route path="followups" element={<Frame><Followups /></Frame>} />
         <Route path="me" element={<Frame><Me /></Frame>} />
@@ -74,9 +76,10 @@ const Frame: React.FC<{ full?: boolean; mail?: boolean; children: React.ReactNod
       <nav className="v2-rep-nav">
         <NavLink to="/app/rep" end className={tab}><MapIcon size={20} />Map</NavLink>
         <NavLink to="/app/rep/zones" className={tab}><LayoutList size={20} />Zones</NavLink>
+        <NavLink to="/app/rep/leads" className={tab}><ClipboardList size={20} />Leads</NavLink>
         <NavLink to="/app/rep/inbox" className={tab}><Mail size={20} />Inbox{!!unread.data && <span className="badge blue">{unread.data}</span>}</NavLink>
         <NavLink to="/app/rep/followups" className={tab}><Clock size={20} />Follow-ups{!!due.data && <span className="badge">{due.data}</span>}</NavLink>
-        <NavLink to="/app/rep/me" className={tab}><Trophy size={20} />Visits &amp; Onboardings{stuck > 0 && <span className="badge">{stuck}</span>}</NavLink>
+        <NavLink to="/app/rep/me" className={tab}><Trophy size={20} />Stats{stuck > 0 && <span className="badge">{stuck}</span>}</NavLink>
       </nav>
     </div></div>
   );
@@ -154,7 +157,7 @@ const ZoneScreen: React.FC = () => {
         : <ZoneList items={shown} onPick={setOpen} />)}
       {openId && <BusinessSheet key={openId} id={openId} campaign={campaign}
         fallback={fb ? { id: fb.id, name: fb.name, address: fb.address, kind: fb.kind, lat: fb.lat, lng: fb.lng, hours: fb.hours, lead: fb.lead } : null}
-        onClose={() => setOpen(null)} onSaved={() => { setTick(t => t + 1); setOpen(null); }} onStage={() => setTick(t => t + 1)} takenBy={fb?.by || null} />}
+        onClose={() => setOpen(null)} onSaved={() => { setTick(t => t + 1); setOpen(null); }} onStage={() => setTick(t => t + 1)} onEdited={() => setTick(t => t + 1)} takenBy={fb?.by || null} />}
     </>
   );
 };

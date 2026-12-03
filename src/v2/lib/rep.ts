@@ -133,6 +133,8 @@ export interface RepVisit {
 export interface RepBusinessView {
   id: string; name: string; address: string | null; lat: number; lng: number; kind: string; phone: string | null; website: string | null;
   hours: unknown; plaza: string | null; zone_id: string | null; campaign_id: string; visits: RepVisit[]; lead?: boolean;
+  /** a lead this rep added (so they can edit it), and whether it is Won and locked */
+  mine?: boolean; locked?: boolean;
   sends: { at: string; channel: 'sms' | 'email' | 'whatsapp' | 'link' | 'qr'; to: string | null }[];
 }
 export async function repBusiness(business: string, campaign: string): Promise<RepBusinessView> {
@@ -304,6 +306,50 @@ export function hitForTyped<T extends { label: string }>(typed: string, hits: T[
   if (hits.length === 1) return hits[0];
   const k = addrKey(typed);
   return hits.length && k && addrKey(hits[0].label) === k ? hits[0] : null;
+}
+// ───────────── my leads: the list, and editing one ─────────────
+/** A business this rep added. */
+export interface RepLead {
+  id: string; name: string; address?: string; lat: number; lng: number; kind: string; phone?: string; website?: string;
+  campaign_id: string; campaign: string; color?: string; zone?: string; added_at?: string;
+  state: PinState; stage?: string; last_at?: string; follow_up_at?: string; visits?: number;
+  /** another rep has since worked it (their name) */
+  by?: string;
+  /** Won: the rep can't edit it any more */
+  locked?: boolean;
+}
+export async function repLeads(): Promise<RepLead[]> {
+  const r = (must(await db.rpc('ms_rep_leads')) as RepLead[]) || [];
+  return r.map(l => ({ ...l, lat: Number(l.lat), lng: Number(l.lng) }));
+}
+/** The pin a lead shows: the same colour as its dot on the map. */
+export const leadPin = (l: Pick<RepLead, 'by' | 'stage' | 'state'>): StagePin => (l.by ? 'taken' : stagePin(l.stage, l.state));
+/** Leads matching what the rep typed: every word somewhere in the name, address, zone or kind. */
+export function searchLeads<T extends Pick<RepLead, 'name' | 'address' | 'zone' | 'kind'>>(list: T[], q: string): T[] {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return list;
+  return list.filter(l => { const hay = [l.name, l.address, l.zone, l.kind].filter(Boolean).join(' ').toLowerCase(); return words.every(w => hay.includes(w)); });
+}
+export interface LeadEdit { name: string; kind: string; address: string; phone?: string; website?: string; /** where it is now, when the address changed */ point?: { lat: number; lng: number } | null }
+export async function updateLead(id: string, e: LeadEdit): Promise<{ id: string; moved: boolean; zone_id: string | null; zone_name: string | null }> {
+  return must(await db.rpc('ms_rep_update_lead', {
+    p_business: id, p_name: e.name, p_kind: e.kind, p_address: e.address || null, p_lat: e.point?.lat ?? null, p_lng: e.point?.lng ?? null,
+    p_phone: e.phone || null, p_website: e.website || null,
+  })) as { id: string; moved: boolean; zone_id: string | null; zone_name: string | null };
+}
+/** "Unit 5, 123 Main St, Calgary" → the unit and the rest (the opposite of withUnit), so the street can be looked up. */
+export function splitUnit(address: string | null | undefined): { unit: string; rest: string } {
+  const a = (address || '').trim();
+  const m = /^((?:unit|suite|ste|apt|bay|office|floor|fl)\.?(?:\s+#?|\s*#)\s*[\w-]+|#\s*[\w-]+)\s*,\s*(.+)$/i.exec(a);
+  return m ? { unit: m[1].trim(), rest: m[2].trim() } : { unit: '', rest: a };
+}
+/** Is the address in the box still the place the pin is at? Stricter than pinMatchesAddress: a different city with
+ *  the same street is a different place. Wording, the province and the postal code don't matter. */
+export function sameSpot(typed: string, pinFor: string | null | undefined): boolean {
+  if (addrKey(typed) !== addrKey(pinFor)) return false;
+  const city = (a: string | null | undefined) => ((a || '').split(',')[1] || '').toLowerCase().replace(/[.]/g, '').replace(/\s+/g, ' ').trim();
+  const a = city(typed), b = city(pinFor);
+  return !a || !b || a === b;
 }
 /** A point → its street address (for a dropped pin). */
 export async function reverseGeocode(p: { lat: number; lng: number }): Promise<string | null> {
