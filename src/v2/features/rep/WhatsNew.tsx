@@ -18,6 +18,16 @@ interface Update {
 // newest first
 const UPDATES: Update[] = [
   {
+    id: '2026-12-03-booking-local-time',
+    title: 'Onboarding times in the business’s own time',
+    intro: 'When you book an onboarding call, the open times are now in the local time of the business in front of you, not Toronto time.',
+    steps: [
+      'Read the time out as it is: no more math.',
+      'The owner’s email and calendar invite say the same local time.',
+      'It goes by the province the business is in.',
+    ],
+  },
+  {
     id: '2026-12-03-leads-list-edit',
     title: 'Leads: your list, and Edit',
     intro: 'Every business you added is now in one list, and you can fix its details yourself.',

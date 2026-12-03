@@ -33,6 +33,8 @@ export const TIMEZONES = ['America/Toronto', 'America/Vancouver', 'America/Edmon
 
 export interface Meeting {
   id: string; status: MeetingStatus; starts_at: string; ends_at: string; length_min: number; timezone: string;
+  /** the business's own time zone: what the owner is told */
+  owner_timezone?: string;
   owner_name: string; owner_phone: string | null; owner_email: string | null; notes: string | null; follow_up_at?: string | null;
   outcome_note: string | null; outcome_at: string | null; outcome_by: string | null;
   campaign: { id: string; name: string; color: string | null };
@@ -154,12 +156,23 @@ export const minLabel = (m: number) => { const h = Math.floor(m / 60), mm = m % 
 export const toMin = (hhmm: string) => { const [h, m] = hhmm.split(':').map(Number); return (h || 0) * 60 + (m || 0); };
 export const toHHMM = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 
-/** Group open times by day (in the campaign's time zone), in order. */
-export function slotsByDay(s: Slots): { day: string; label: string; slots: { start: string; hosts: number }[] }[] {
+/** Group open times by day, in order: in the campaign's time zone, or the one given (the business's own, for a rep
+ *  booking at the door, so a late-evening Toronto time is still the same afternoon in Vancouver). */
+export function slotsByDay(s: Slots, tz: string = s.timezone): { day: string; label: string; slots: { start: string; hosts: number }[] }[] {
   const out = new Map<string, { start: string; hosts: number }[]>();
-  for (const x of s.slots) { const k = dayKey(x.start, s.timezone); out.set(k, [...(out.get(k) || []), x]); }
-  return [...out.entries()].map(([day, slots]) => ({ day, label: dayLabel(slots[0].start, s.timezone), slots }));
+  for (const x of s.slots) { const k = dayKey(x.start, tz); out.set(k, [...(out.get(k) || []), x]); }
+  return [...out.entries()].map(([day, slots]) => ({ day, label: dayLabel(slots[0].start, tz), slots }));
 }
+/** "Edmonton" from "America/Edmonton", "St Johns" from "America/St_Johns". */
+export const tzPlace = (tz: string | null | undefined) => ((tz || '').split('/').pop() || '').replace(/_/g, ' ');
+/** "MST" / "PDT": the short name of a time zone at that moment. */
+export function tzShort(iso: string, tz?: string): string {
+  try { return new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'short' }).formatToParts(new Date(iso)).find(p => p.type === 'timeZoneName')?.value || ''; }
+  catch { return ''; }
+}
+/** Do two time zones show the same clock time at that moment? (undefined = this phone's own) */
+export const sameClock = (iso: string, a?: string, b?: string) => timeLabel(iso, a) === timeLabel(iso, b) && dayKey(iso, a || localTz()) === dayKey(iso, b || localTz());
+export const localTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Toronto'; } catch { return 'America/Toronto'; } };
 
 /** A short summary of weekly hours, e.g. "Mon–Fri 9:00 AM–5:00 PM". */
 export function hoursSummary(h: Hours): string {

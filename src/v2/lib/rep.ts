@@ -135,6 +135,8 @@ export interface RepBusinessView {
   hours: unknown; plaza: string | null; zone_id: string | null; campaign_id: string; visits: RepVisit[]; lead?: boolean;
   /** a lead this rep added (so they can edit it), and whether it is Won and locked */
   mine?: boolean; locked?: boolean;
+  /** the business's own time zone (from its province): onboarding times are shown in it */
+  timezone?: string;
   sends: { at: string; channel: 'sms' | 'email' | 'whatsapp' | 'link' | 'qr'; to: string | null }[];
 }
 export async function repBusiness(business: string, campaign: string): Promise<RepBusinessView> {

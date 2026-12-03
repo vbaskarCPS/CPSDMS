@@ -256,7 +256,7 @@ export const BusinessSheet: React.FC<{
       {presenting && kit.data?.present_url && <Presenter url={kit.data.present_url} code={kit.data.ref} fill={hasAnswers(answers.current) ? answers.current : null}
         onClose={() => { keepAnswers(); setPresenting(false); }} onBook={() => setBooking(true)} onAnswers={onDeckAnswers}
         onEmail={() => { keepAnswers(); const c = copyInit(cEmail || answers.current?.contact?.email || lastEmail(d), null); if (c) { setPresenting(false); setCompose(c); } }} />}
-      {booking && <BookOnboarding campaign={campaign} business={id} businessName={d.name} answers={answers.current}
+      {booking && <BookOnboarding campaign={campaign} business={id} businessName={d.name} answers={answers.current} timezone={b.data?.timezone}
         owner={{ name: cName, phone: cPhone || d.phone || '', email: cEmail || lastEmail(d) }}
         onBooked={() => { booked.current = true; }}
         onClose={() => {

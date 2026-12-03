@@ -1,6 +1,6 @@
 // Meetings: grouping open times, hours summaries, and the onboarding-call email and calendar invite.
 import { describe, expect, it } from 'vitest';
-import { hoursSummary, minLabel, slotsByDay, toHHMM, toMin } from './meetings';
+import { hoursSummary, minLabel, sameClock, slotsByDay, toHHMM, toMin, tzPlace, tzShort } from './meetings';
 import { calendarLinks, icsFor, meetingEmail, whenLabel, type MeetingNotice } from '../../../supabase/functions/ms-meetings/mail';
 
 const m: MeetingNotice = {
@@ -26,6 +26,21 @@ describe('times', () => {
       slots: [{ start: '2026-11-03T14:00:00Z', hosts: 1 }, { start: '2026-11-03T14:30:00Z', hosts: 2 }, { start: '2026-11-04T04:30:00Z', hosts: 1 }] });
     expect(g.map(x => [x.day, x.slots.length])).toEqual([['2026-11-03', 3]]);   // 04:30Z is still Nov 3 in Toronto
   });
+  it('groups them by the business’s own day when its time zone is given', () => {
+    const s = { length_min: 30, timezone: 'America/Toronto', days_ahead: 14, hosts: 1,
+      slots: [{ start: '2026-11-03T14:00:00Z', hosts: 1 }, { start: '2026-11-04T04:30:00Z', hosts: 1 }, { start: '2026-11-04T05:30:00Z', hosts: 1 }] };
+    // 05:30Z is 12:30 AM Nov 4 in Toronto, but still 9:30 PM Nov 3 in Vancouver
+    expect(slotsByDay(s).map(x => [x.day, x.slots.length])).toEqual([['2026-11-03', 2], ['2026-11-04', 1]]);
+    expect(slotsByDay(s, 'America/Vancouver').map(x => [x.day, x.slots.length])).toEqual([['2026-11-03', 3]]);
+  });
+  it('names a time zone for the rep', () => {
+    expect(tzPlace('America/Edmonton')).toBe('Edmonton');
+    expect(tzPlace('America/St_Johns')).toBe('St Johns');
+    expect(tzPlace(null)).toBe('');
+    expect(tzShort('2026-12-03T20:00:00Z', 'America/Edmonton')).toMatch(/^M[SD]T$/);
+    expect(sameClock('2026-12-03T20:00:00Z', 'America/Toronto', 'America/Toronto')).toBe(true);
+    expect(sameClock('2026-12-03T20:00:00Z', 'America/Toronto', 'America/Edmonton')).toBe(false);
+  });
 });
 
 describe('the emails', () => {
@@ -35,6 +50,14 @@ describe('the emails', () => {
     expect(e.html).toContain('https://zoom.us/j/123');
     expect(e.text).toContain(whenLabel(m.starts_at, 'America/Toronto'));
     expect(e.html).not.toContain('613 555 0199');   // the rep's phone is for the host only
+  });
+  it('gives the owner the time where their business is, not the campaign’s time zone', () => {
+    const e = meetingEmail({ ...m, owner_timezone: 'America/Edmonton' }, 'owner', 'booked');
+    expect(e.text).toContain(whenLabel(m.starts_at, 'America/Edmonton'));
+    expect(e.subject).toContain(whenLabel(m.starts_at, 'America/Edmonton'));
+    expect(e.text).not.toContain(whenLabel(m.starts_at, 'America/Toronto'));
+    // the host still reads it in their own
+    expect(meetingEmail({ ...m, owner_timezone: 'America/Edmonton' }, 'host', 'booked').text).toContain(whenLabel(m.starts_at, 'America/Vancouver'));
   });
   it('gives the host the business, owner, rep and notes, in the host’s time zone', () => {
     const e = meetingEmail(m, 'host', 'booked');
