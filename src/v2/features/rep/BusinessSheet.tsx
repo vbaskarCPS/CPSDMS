@@ -5,7 +5,7 @@
 // to the owner (on its own, or with a follow-up: the copy opens in the email composer to check before sending).
 // Works with no signal: the visit waits on the phone.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Ban, Camera, ChevronRight, ClipboardList, ExternalLink, Globe, Mail, MapPin, Navigation, Phone, Presentation, ScanLine, X } from 'lucide-react';
+import { ArrowLeft, Ban, Camera, ChevronRight, ClipboardList, ExternalLink, Globe, Mail, MapPin, Navigation, Pencil, Phone, Presentation, ScanLine, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { inbox, mailWhen } from '../../lib/mail';
 import { useAuth } from '../../lib/auth';
@@ -21,6 +21,7 @@ import { LOST_REASONS, markPitched, setLost } from '../../lib/msPipeline';
 import { cacheGet, cacheSet, sendOrQueue, type QPhoto } from '../../lib/repQueue';
 import { Btn, ErrorBox, Field, Loading } from '../../ui';
 import { BookOnboarding } from './BookOnboarding';
+import { EditLead } from './EditLead';
 import { hasAnswers, repDeckAnswers, saveDeckAnswers, type DeckAnswers } from '../../lib/meetings';
 import { deckEmail, followupNoFigures } from '../../lib/deckEmail';
 import { AnswersPanel } from '../meetings/shared';
@@ -52,11 +53,14 @@ export const BusinessSheet: React.FC<{
   onStage?: (stage: string) => void;
   /** another rep's lead (their name): shown, but not to be worked from here */
   takenBy?: string | null;
-}> = ({ id, campaign, fallback, onClose, onSaved, onGone, onStage, takenBy }) => {
+  /** the rep changed its name, address or the rest (a lead they added) */
+  onEdited?: () => void;
+}> = ({ id, campaign, fallback, onClose, onSaved, onGone, onStage, takenBy, onEdited }) => {
   const locked = !!takenBy;
   const { session } = useAuth();
-  const { toast } = useRep();
+  const { toast, bumpMap } = useRep();
   const b = useLoad(() => repBusiness(id, campaign), [id, campaign]);
+  const [editing, setEditing] = useState(false);
   const kit = useLoad(() => kitFor(campaign), [campaign]);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [lostWhy, setLostWhy] = useState('');
@@ -205,10 +209,14 @@ export const BusinessSheet: React.FC<{
       <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <h1 className="v2-rep-bname">{d.name}</h1>
-          <div className="v2-small v2-mut">{kindLabel(d.kind)}{d.plaza ? ` · ${d.plaza}` : ''}{d.lead ? ' · a lead you added' : ''}</div>
+          <div className="v2-small v2-mut">{kindLabel(d.kind)}{d.plaza ? ` · ${d.plaza}` : ''}{d.lead ? (b.data?.mine === false ? ' · added by another rep' : ' · a lead you added') : ''}</div>
           {d.address && <div className="v2-small">{d.address}</div>}
         </div>
+        {b.data?.mine && !b.data.locked && <button type="button" className="v2-lead-edit" onClick={() => setEditing(true)} aria-label={`Edit ${d.name}`}><Pencil size={15} />Edit</button>}
       </div>
+      {b.data?.mine && b.data.locked && <div className="v2-small v2-mut" style={{ marginTop: 4 }}>Won, so its details are locked. Ask your manager to change them.</div>}
+      {editing && b.data && <EditLead lead={b.data} onClose={() => setEditing(false)}
+        onSaved={r => { setEditing(false); b.reload(); bumpMap(); onEdited?.(); toast(r.moved ? `Saved. The pin moved${r.zone_name ? ` (now in ${r.zone_name})` : ''}.` : 'Saved.'); }} />}
       {locked && <div className="v2-rep-taken" role="note"><Ban size={18} /><span><b>This is {takenBy}’s lead — don’t visit.</b> They’re working it, so it’s off your list. If you think that’s wrong, ask your manager.</span></div>}
       {offline && <div className="v2-rep-note">No signal: you can still log a visit, it sends later.</div>}
       <div className="v2-rep-acts">

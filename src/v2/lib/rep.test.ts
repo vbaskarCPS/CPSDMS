@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addrKey, hitForTyped, houseNo, isOpen, pinMatchesAddress, withUnit, OUTCOMES, pinOf, streetOf, visitProblem, walkOrder, whenLabel, type RepBusiness } from './rep';
+import { addrKey, hitForTyped, houseNo, isOpen, leadPin, pinMatchesAddress, sameSpot, searchLeads, splitUnit, withUnit, OUTCOMES, pinOf, streetOf, visitProblem, walkOrder, whenLabel, type RepBusiness } from './rep';
 
 const biz = (id: string, address: string | null, plaza: string | null = null): RepBusiness => ({
   id, name: id, address, lat: 0, lng: 0, kind: 'trades', plaza, plaza_id: plaza ? `p-${plaza}` : null, state: 'new', last_at: null, follow_up_at: null, visits: 0,
@@ -87,5 +87,45 @@ describe('unit / suite on an added business', () => {
     expect(withUnit('#4', '123 Main St')).toBe('#4, 123 Main St');
     expect(withUnit('  ', '123 Main St')).toBe('123 Main St');
     expect(withUnit('B', '')).toBe('Unit B');
+  });
+});
+
+describe('my leads: the list and editing one', () => {
+  it('takes the unit back off an address, the opposite of withUnit', () => {
+    expect(splitUnit('Unit 5, 123 Main St, Calgary')).toEqual({ unit: 'Unit 5', rest: '123 Main St, Calgary' });
+    expect(splitUnit('Suite 200, 123 Main St')).toEqual({ unit: 'Suite 200', rest: '123 Main St' });
+    expect(splitUnit('#4, 123 Main St')).toEqual({ unit: '#4', rest: '123 Main St' });
+    expect(splitUnit('123 Main St, Calgary')).toEqual({ unit: '', rest: '123 Main St, Calgary' });
+    expect(splitUnit('Bayview Ave, Toronto')).toEqual({ unit: '', rest: 'Bayview Ave, Toronto' });   // a street, not a bay
+    expect(splitUnit(null)).toEqual({ unit: '', rest: '' });
+    for (const [u, a] of [['5', '123 Main St, Calgary'], ['Suite 200', '9 Oak Ave'], ['#4', '1 Elm Rd']]) {
+      const back = splitUnit(withUnit(u, a));
+      expect(withUnit(back.unit, back.rest)).toBe(withUnit(u, a));
+    }
+  });
+  it('knows when the address was changed to a different place', () => {
+    expect(sameSpot('123 Main St, Calgary, AB T2T 2B1', '123 Main St, Calgary')).toBe(true);   // wording only
+    expect(sameSpot('123 main st', '123 Main St, Calgary')).toBe(true);
+    expect(sameSpot('125 Main St, Calgary', '123 Main St, Calgary')).toBe(false);              // another number
+    expect(sameSpot('123 Main St, Airdrie', '123 Main St, Calgary')).toBe(false);              // another city
+    expect(sameSpot('123 Main St', null)).toBe(false);                                         // it had no address
+    expect(sameSpot('', '')).toBe(true);
+  });
+  it('searches leads by every word typed, in the name, address, zone or kind', () => {
+    const list = [
+      { name: 'Oak Dental', address: '12 King St, Guelph', zone: 'Guelph North 1', kind: 'clinic' },
+      { name: 'King Auto', address: '90 Oak Rd, Guelph', zone: undefined, kind: 'auto' },
+    ];
+    expect(searchLeads(list, '').length).toBe(2);
+    expect(searchLeads(list, 'oak').map(l => l.name)).toEqual(['Oak Dental', 'King Auto']);
+    expect(searchLeads(list, 'oak clinic').map(l => l.name)).toEqual(['Oak Dental']);
+    expect(searchLeads(list, 'NORTH king').map(l => l.name)).toEqual(['Oak Dental']);
+    expect(searchLeads(list, 'pizza')).toEqual([]);
+  });
+  it('gives a lead the same pin as its dot on the map', () => {
+    expect(leadPin({ stage: 'pitched', state: 'interested' })).toBe('pitched');
+    expect(leadPin({ stage: 'won', state: 'closed', by: 'Sam Roy' })).toBe('taken');
+    expect(leadPin({ state: 'new' })).toBe('new');
+    expect(leadPin({ stage: 'new', state: 'cant_sell' })).toBe('off');
   });
 });

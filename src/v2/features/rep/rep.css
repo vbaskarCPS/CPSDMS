@@ -296,3 +296,20 @@
 /* another rep's lead */
 .v2-rep-taken { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0 4px; padding: 10px 12px; border-radius: 12px; background: #f3f4f6; border: 1.5px solid #9ca3af; color: #111827; font-size: 14px; line-height: 1.4; }
 .v2-rep-taken svg { flex-shrink: 0; color: #6b7280; margin-top: 1px; }
+
+/* Leads: the list of what the rep added, and the Edit button (also on a business page) */
+.v2-rep-nav a { white-space: nowrap; }
+@media (max-width: 420px) { .v2-rep-nav a { font-size: 10.5px; } }
+.v2-lead-search { position: relative; margin: 10px 0 8px; }
+.v2-lead-search > svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--mut); pointer-events: none; }
+.v2-lead-search input { padding-left: 34px; padding-right: 36px; }
+.v2-lead-search input::-webkit-search-cancel-button { display: none; }
+.v2-lead-search button { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); border: 0; background: none; width: 32px; height: 32px; display: grid; place-items: center; color: var(--mut); }
+.v2-lead-filters { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin: 0 -2px 4px; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.v2-lead-filters::-webkit-scrollbar { display: none; }
+.v2-lead { padding: 0; align-items: stretch; }
+.v2-lead-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; border: 0; background: none; text-align: left; padding: 11px 4px 11px 12px; color: inherit; font: inherit; border-radius: 12px 0 0 12px; }
+.v2-lead-open .n, .v2-lead-open .a { display: block; overflow-wrap: anywhere; }
+.v2-lead-edit { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: #fff; border-radius: 9px; padding: 8px 10px; font-size: 13px; font-weight: 700; color: var(--brand); cursor: pointer; }
+.v2-lead .v2-lead-edit { margin-right: 10px; }
+.v2-lead-edit.off { border-color: transparent; color: var(--mut); cursor: default; }

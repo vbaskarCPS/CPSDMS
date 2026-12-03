@@ -3,7 +3,7 @@
 //
 // EVERY change to the rep app adds an entry at the TOP of UPDATES (a new, unique id), in the same PR as the change.
 import React, { useMemo, useState } from 'react';
-import { DoorOpen, Search, Sparkles } from 'lucide-react';
+import { ClipboardList, DoorOpen, Pencil, Search, Sparkles } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { STAGE_PIN } from '../../lib/rep';
 
@@ -17,6 +17,24 @@ interface Update {
 
 // newest first
 const UPDATES: Update[] = [
+  {
+    id: '2026-12-03-leads-list-edit',
+    title: 'Leads: your list, and Edit',
+    intro: 'Every business you added is now in one list, and you can fix its details yourself.',
+    steps: [
+      'Tap Leads on the bottom bar. Search by name, address or zone, or tap a stage to filter.',
+      'Tap a lead to open it, the same as tapping its dot on the map.',
+      'Tap Edit to change the name, address, phone or website. For a new address, tap Find and pick it: the pin moves there.',
+      'A lead that is Won is locked: ask your manager to change it.',
+      '“Visits & Onboardings” on the bottom bar is now called Stats.',
+    ],
+    picture: (
+      <div className="v2-whatsnew-stages" aria-hidden="true">
+        <span className="on" style={{ borderColor: '#0f766e' }}><ClipboardList size={15} />Leads</span>
+        <span><Pencil size={14} />Edit</span>
+      </div>
+    ),
+  },
   {
     id: '2026-11-12-phone-notifications',
     title: 'Notifications on your phone',
