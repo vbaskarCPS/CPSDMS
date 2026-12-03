@@ -3,6 +3,8 @@
 
 export interface MeetingNotice {
   id: string; status: string; starts_at: string; ends_at: string; length_min: number; timezone: string;
+  /** the business's own time zone: the owner's email gives the time in it (else the campaign's) */
+  owner_timezone?: string | null;
   owner_name: string; owner_phone: string | null; owner_email: string | null; notes: string | null;
   campaign: { id: string; name: string; color?: string | null };
   business: { id: string; name: string; address: string | null; phone: string | null };
@@ -53,7 +55,7 @@ export function calendarLinks(m: MeetingNotice, who: 'owner' | 'host' = 'owner')
 }
 
 export function meetingEmail(m: MeetingNotice, who: 'owner' | 'host', kind: Kind): { fromName: string; subject: string; html: string; text: string } {
-  const tz = who === 'host' ? (m.host.timezone || m.timezone) : m.timezone;
+  const tz = who === 'host' ? (m.host.timezone || m.timezone) : (m.owner_timezone || m.timezone);
   const when = whenLabel(m.starts_at, tz);
   const company = m.campaign.name;
   const zoom = m.host.zoom_url;
