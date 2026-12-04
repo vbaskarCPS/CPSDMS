@@ -298,8 +298,9 @@
 .v2-rep-taken svg { flex-shrink: 0; color: #6b7280; margin-top: 1px; }
 
 /* Leads: the list of what the rep added, and the Edit button (also on a business page) */
-.v2-rep-nav a { white-space: nowrap; }
+.v2-rep-nav a { white-space: nowrap; min-width: 0; }
 @media (max-width: 420px) { .v2-rep-nav a { font-size: 10.5px; } }
+@media (max-width: 359px) { .v2-rep-nav a { font-size: 9.5px; letter-spacing: -.2px; } }
 .v2-lead-search { position: relative; margin: 10px 0 8px; }
 .v2-lead-search > svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--mut); pointer-events: none; }
 .v2-lead-search input { padding-left: 34px; padding-right: 36px; }
