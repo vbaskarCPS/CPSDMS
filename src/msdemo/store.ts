@@ -157,6 +157,7 @@ function meetingFor(b: SeedBiz, start: number, owner: string, phone: string | nu
 // Like the real app, reps only see businesses reps have added (plus anything already visited): the ones
 // visited in the sample history, about as many more that other reps added, and whatever is added in the demo.
 const added = new Set<string>();   // the demo starts blank: businesses appear as the rep adds them
+const addedAt = new Map<string, string>();   // when each was added (for the Leads list)
 const allBiz = (): SeedBiz[] => [...seed.businesses.filter(b => added.has(b.id) || S.visits.some(v => v.business_id === b.id)), ...S.leads];
 const visitsOf = (bid: string) => S.visits.filter(v => v.business_id === bid).sort((a, b) => b.at.localeCompare(a.at));
 const retryDays = () => Number(seed.campaign.kit.retry_days) || 30;
@@ -252,7 +253,7 @@ function businessView(bid: string) {
   if (!b) return null;
   return {
     id: b.id, name: b.n, address: b.a, lat: b.lat, lng: b.lng, kind: b.k, phone: b.ph, website: b.w, hours: b.h, plaza: b.p, zone_id: b.z, campaign_id: camp.id,
-    lead: !!(b as Lead).lead, sends: [],
+    lead: !!(b as Lead).lead || added.has(b.id), mine: !!(b as Lead).lead || added.has(b.id), locked: bizState(bid).stage === 'won', timezone: TZ, sends: [],
     visits: visitsOf(bid).map(v => { const d = S.deals.get(v.id); return { ...v, deal: d?.status, deal_note: d?.note }; }),
   };
 }
@@ -363,11 +364,28 @@ export function rpc(name: string, a: Args): unknown {
       // a known business with the same name within 60 m becomes the rep's (like the real thing), not a copy
       const lat = Number(a.p_lat), lng = Number(a.p_lng), nm = str(a.p_name).trim().toLowerCase();
       const same = seed.businesses.find(b => b.n.trim().toLowerCase() === nm && Math.hypot((b.lat - lat) * 111320, (b.lng - lng) * 80000) <= 60);
-      if (same) { added.add(same.id); return { id: same.id, zone_id: same.z, zone_name: zoneById.get(same.z)?.name || null, campaign_id: camp.id, in_my_zone: true }; }
+      if (same) { added.add(same.id); addedAt.set(same.id, iso(Date.now())); return { id: same.id, zone_id: same.z, zone_name: zoneById.get(same.z)?.name || null, campaign_id: camp.id, in_my_zone: true }; }
       const z = seed.zones[0];
       const l: Lead = { id: uid(), n: str(a.p_name), a: str(a.p_address) || null, lat: Number(a.p_lat), lng: Number(a.p_lng), k: str(a.p_kind) || 'other', p: null, pid: null, z: z.id, ph: str(a.p_phone) || null, w: str(a.p_website) || null, h: null, lead: true };
-      S.leads.push(l);
+      S.leads.push(l); addedAt.set(l.id, iso(Date.now()));
       return { id: l.id, zone_id: z.id, zone_name: z.name, campaign_id: camp.id, in_my_zone: true };
+    }
+    case 'ms_rep_leads': {   // what the rep added in the demo, newest first
+      const mine = [...S.leads, ...seed.businesses.filter(b => added.has(b.id))].reverse();
+      return mine.map(b => { const st = stateOf(b.id); return { id: b.id, name: b.n, address: b.a || undefined, lat: b.lat, lng: b.lng, kind: b.k, phone: b.ph || undefined, website: b.w || undefined,
+        campaign_id: camp.id, campaign: camp.name, color: camp.color, zone: zoneById.get(b.z)?.name, added_at: addedAt.get(b.id),
+        state: st.state, stage: bizState(b.id).stage, last_at: st.last_at || undefined, follow_up_at: st.follow_up_at || undefined, visits: st.visits || undefined,
+        locked: bizState(b.id).stage === 'won' || undefined }; });
+    }
+    case 'ms_rep_update_lead': {
+      const b = S.leads.find(l => l.id === str(a.p_business)) || seed.businesses.find(x => x.id === str(a.p_business) && added.has(x.id));
+      if (!b) throw new Error('You can only edit a lead you added');
+      if (bizState(b.id).stage === 'won') throw new Error('This one is Won, so it’s locked. Ask your manager to change it.');
+      if (!str(a.p_name).trim()) throw new Error('What’s the business called?');
+      const moved = a.p_lat != null && a.p_lng != null && Math.hypot((b.lat - Number(a.p_lat)) * 111320, (b.lng - Number(a.p_lng)) * 80000) > 2;
+      b.n = str(a.p_name).trim(); b.k = str(a.p_kind) || b.k; b.a = str(a.p_address) || null; b.ph = str(a.p_phone) || null; b.w = str(a.p_website) || null;
+      if (moved) { b.lat = Number(a.p_lat); b.lng = Number(a.p_lng); }
+      return { id: b.id, moved, zone_id: b.z, zone_name: zoneById.get(b.z)?.name || null };
     }
     case 'ms_rep_nearby': return [];
     case 'ms_zone_walked': return { total_m: 18500, walked_m: Math.min(18500, 4200 + S.visits.length * 30), roads: [] };
